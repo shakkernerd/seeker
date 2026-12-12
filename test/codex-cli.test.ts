@@ -114,6 +114,19 @@ async function attempt(f: Fixture, value: ReturnType<typeof reply>): Promise<Del
 }
 const storedDelivery = (f: Fixture, value: ReturnType<typeof reply>) => f.store.get(value.envelope.exchangeId)!.deliveries.find((item) => item.id === value.envelope.deliveryId)!;
 
+test("status follows the admitted CLI connection without preparing a saved owner", async () => {
+  const f = fixture();
+  expect(f.host.transportStatus()).toBe("disconnected");
+  expect(f.connections).toHaveLength(0);
+  expect((await f.invoke(invocation(), "pending", {})).status).toBe(200);
+  const calls = f.calls.length;
+  expect(f.host.transportStatus()).toBe("connected");
+  f.rpc.close();
+  expect(f.host.transportStatus()).toBe("disconnected");
+  expect(f.calls).toHaveLength(calls);
+  expect(f.connections).toHaveLength(1);
+});
+
 test("native per-call identity admits registered managers, never a worker's shared root session or tool identity fields", async () => {
   const f = fixture(false);
   expect((await f.invoke(invocation(), "submit", { requestId: "manager-request", decision })).status).toBe(200);

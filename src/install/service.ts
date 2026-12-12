@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, openSync, closeSync, constants, readSync, fstatSync } from "node:fs";
 import { join } from "node:path";
 import { fail } from "../core/validation.ts";
+import { operatorRequest } from "../local/operator.ts";
 import { ensureDataDir } from "../local/config.ts";
 import { atomicWrite, layout, present, privateSubdirectory, regular, serviceLabel } from "./layout.ts";
 import { readInstallation, verifyInstallation } from "./application.ts";
@@ -33,6 +34,27 @@ function ownedPlist(home: string): string {
   if (pathValue === undefined || text !== servicePlist(home, pathValue)) fail("service_collision", "The service plist is not this installation's owned definition; it was preserved.");
   return text;
 }
+
+// Print only known states and local guidance, never arbitrary operator replies or errors.
+async function deliveryStatus(home: string) {
+  let snapshot: unknown;
+  try {
+    const response = await operatorRequest(home, "/status", "GET", 1_000);
+    if (response.ok) snapshot = await response.json();
+  } catch { /* Older, stopped or inaccessible services have no live snapshot. */ }
+  const state = snapshot && typeof snapshot === "object" ? snapshot as Record<string, unknown> : {};
+  const native = (value: unknown) => value === "connected" || value === "disconnected" || value === "unconfigured" ? value : "unknown";
+  const desktop = native(state.desktop), cli = native(state.cli);
+  const telegram = typeof state.telegram === "string" && ["unconfigured", "starting", "running", "conflict", "stopped", "recovering"].includes(state.telegram) ? state.telegram : "unknown";
+  const guidance: string[] = [];
+  if ([desktop, cli, telegram].includes("unknown")) guidance.push("Check the selected home and running Seeker version. Live status requires the private service socket.");
+  if (desktop === "disconnected") guidance.push("Check the original Desktop profile and its Seeker MCP connection.");
+  if (cli === "disconnected") guidance.push("Use event_pending from the original standalone CLI task to establish its connection.");
+  if (telegram === "conflict") guidance.push("Resolve competing bot ownership or webhooks before using seeker telegram recover for this home.");
+  if (telegram === "stopped") guidance.push("Check the private service logs and correct the cause before recovering the receiver.");
+  return { desktop, cli, telegram, guidance };
+}
+
 export async function serviceCommand(action: string, home: string, dryRun = false): Promise<unknown> {
   const p = layout(home);
   if (action === "logs") {
@@ -49,7 +71,17 @@ export async function serviceCommand(action: string, home: string, dryRun = fals
   if (action === "status") {
     const installed = readInstallation(home);
     const registered = process.platform === "darwin" ? launchctl(["print", target()], true) : "";
-    return { home: p.home, installedVersion: installed?.packageVersion ?? null, service: registered ? /state = ([^\n]+)/.exec(registered)?.[1]?.trim() ?? "registered" : "not loaded", pid: Number(/pid = (\d+)/.exec(registered)?.[1]) || null, loginDefinition: present(p.plist) ? "present" : "absent", store: present(join(p.home, "exchanges.sqlite")) ? "present" : "not created", connector: present(join(p.home, "codex-connector.json")) ? "configured" : "not configured", deliveryReadiness: "Verify a native event in the original task; service/config presence does not prove delivery." };
+    const owned = registered.includes(`program = ${join(p.bin, "seeker")}\n`) ? registered : "";
+    return {
+      home: p.home, installedVersion: installed?.packageVersion ?? null,
+      service: owned ? /state = ([^\n]+)/.exec(owned)?.[1]?.trim() ?? "registered" : "not loaded",
+      pid: Number(/pid = (\d+)/.exec(owned)?.[1]) || null,
+      loginDefinition: present(p.plist) ? "present" : "absent",
+      store: present(join(p.home, "exchanges.sqlite")) ? "present" : "not created",
+      connector: present(join(p.home, "codex-connector.json")) ? "configured" : "not configured",
+      delivery: await deliveryStatus(p.home),
+      deliveryReadiness: "Verify a native event in the original task. A connection alone cannot prove task delivery or handling.",
+    };
   }
   if (!["start", "stop", "restart", "enable", "disable"].includes(action)) fail("service_action", "Use service start|stop|restart|status|logs|enable|disable.");
   if (process.platform !== "darwin") fail("service_platform", "Managed service commands require macOS launchd; use seeker start in the foreground on this platform.");

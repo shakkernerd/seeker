@@ -50,13 +50,16 @@ test("private recovery resumes one receiver at the committed cursor without repl
   };
   const recover = () => operatorRequest(dir, "/telegram/recover", "POST", 2_000);
   const socket = join(dir, "service.sock");
-  const operator = await listenOperator(dir, receiver);
+  const operator = await listenOperator(dir, { telegram: receiver });
+  const status = async () => (await operatorRequest(dir, "/status", "GET", 2_000)).json();
   try {
     await receiver.startReceiver();
+    expect(await status()).toEqual({ desktop: "unconfigured", cli: "unconfigured", telegram: "running" });
     expect((await send("uncertain")).state).toBe("unknown");
     failPoll();
     expect(await stopped).toContain("conflict (409)");
     expect(receiver.receiverStatus()).toBe("conflict");
+    expect(await status()).toEqual({ desktop: "unconfigured", cli: "unconfigured", telegram: "conflict" });
     expect((await send("blocked")).code).toBe("telegram-receiver-stopped");
     expect(offsets).toEqual([undefined, 8]);
 
@@ -77,6 +80,7 @@ test("private recovery resumes one receiver at the committed cursor without repl
     chmodSync(socket, 0o600);
     expect(await (await recover()).json()).toEqual({ receiver: "running" });
     expect((await recover()).status).toBe(200);
+    expect(await status()).toEqual({ desktop: "unconfigured", cli: "unconfigured", telegram: "running" });
     expect(verified).toBe(4);
     expect(offsets).toEqual([undefined, 8, 8, 8, 9]);
     expect((await send("resumed")).state).toBe("accepted");

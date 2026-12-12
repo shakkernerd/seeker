@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SeekerCore } from "../src/core/seeker.ts";
 import { SqliteExchangeStore } from "../src/store/sqlite.ts";
+import { prepareNativeRegistration } from "../src/hosts/codex/setup.ts";
 import { fixtureBinding, fixtureDecision } from "../src/local/fixture.ts";
 
 const children: ReturnType<typeof Bun.spawn>[] = [];
@@ -100,4 +101,34 @@ test("SIGKILL/restart retains an offline manager answer and excludes a second wr
   expect(duplicate.status).toBe("duplicate");
   expect(duplicate.receiptId).toBe(receipt.receiptId);
   service.child.kill("SIGTERM"); expect(await service.child.exited).toBe(0); await service.consume;
+}, 15_000);
+
+test("service status reads only the selected live home and keeps public health independent", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "sk-status-")); directories.push(directory);
+  const status = async (home: string) => {
+    const child = Bun.spawn([process.execPath, "src/cli.ts", "service", "status", "--home", home], { stdout: "pipe", stderr: "pipe" });
+    children.push(child);
+    const result = await new Response(child.stdout).json();
+    expect(await child.exited).toBe(0);
+    return result;
+  };
+  const missing = join(directory, "absent");
+  const offline = { desktop: "unknown", cli: "unknown", telegram: "unknown" };
+  expect((await status(missing)).delivery).toMatchObject(offline);
+  expect(existsSync(missing)).toBe(false);
+  prepareNativeRegistration(directory);
+  const service = await start(directory);
+  expect(await (await fetch(`${service.url}/health`)).json()).toEqual({ status: "ok", version: "0.1.0" });
+  expect((await service.request("/status")).status).toBe(404);
+  const live = await status(directory);
+  expect(live.connector).toBe("configured");
+  expect(live.delivery).toMatchObject({ desktop: "disconnected", cli: "unconfigured", telegram: "unconfigured" });
+  expect(live.delivery.guidance.join(" ")).toContain("Desktop");
+  expect(JSON.stringify(live.delivery)).not.toContain(directory);
+  expect(JSON.stringify(live)).not.toContain(service.key);
+  expect((await status(missing)).delivery).toMatchObject(offline);
+  service.child.kill("SIGTERM");
+  expect(await service.child.exited).toBe(0);
+  await service.consume;
+  expect((await status(directory)).delivery).toMatchObject(offline);
 }, 15_000);

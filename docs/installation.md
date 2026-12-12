@@ -43,7 +43,17 @@ seeker service disable
 
 `stop` unloads the service for the current login session and waits for its process to settle. It stays stopped until `start` or the next login. `disable` also removes the owned login definition and disables subsequent login startup. Start never creates a missing login definition; use explicit enable. Foreground `seeker start` remains available, including on other platforms. `--dry-run` shows a lifecycle plan without changing it.
 
-`status` reports installation, service PID/state, store presence and connector configuration separately. It does not make a model call or claim that native delivery is ready. `logs` returns at most the last 64 KiB; the managed service keeps three log files of at most 10 MiB each. Durable exchanges and event evidence are not log rotation targets.
+### Reading service status
+
+`seeker service status` reports installation, launchd state and PID, store presence and connector configuration. The separate `delivery` snapshot comes from the running Seeker process in the selected home, including a foreground `seeker start`. The public loopback `/health` check still reports only process availability and version.
+
+- **Desktop** shows `connected` when a recent connector matches the current owner and supports the sending bridge, with its private socket present. For `disconnected`, check the original Desktop profile and its Seeker MCP connection. An expired heartbeat, old connector or missing bridge cannot establish readiness.
+- **CLI** shows `connected` while Seeker has a live connection to the qualified standalone app-server. A saved registration alone shows `disconnected`. Use `event_pending` from the original CLI task to establish a connection. A pending delivery can also reconnect the CLI.
+- **Telegram** shows the paired receiver's state. For `conflict`, first resolve competing ownership of the dedicated bot. For `stopped`, check the private logs and correct the cause before recovery. Use [Telegram recovery](telegram.md) for the same data directory. Never start a second poller.
+
+`unconfigured` means the running process did not load that adapter. If the private status socket is unavailable, including while Seeker is offline or running an older version, the states are `unknown`. Check the selected home and service version. The command never starts a host, sends a test message or polls Telegram. A connected transport cannot establish that an individual task received or handled anything. Check the original task and retained receipt before acting on uncertain delivery.
+
+`logs` returns at most the last 64 KiB; the managed service keeps three log files of at most 10 MiB each. Durable exchanges and event evidence are not log rotation targets.
 
 ## Upgrade and migrate
 

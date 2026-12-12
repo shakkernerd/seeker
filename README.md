@@ -48,4 +48,4 @@ Seeker runs as one Bun service with one local SQLite store. It listens on loopba
 
 MIT licensed.
 
-Install a built local package into one private `~/.seeker` home using the [installation and migration guide](docs/installation.md). Stable commands, explicit upgrades, native event setup and macOS login/crash supervision preserve the existing store and registrations.
+Install a built local package into one private `~/.seeker` home using the [installation and migration guide](docs/installation.md). Stable commands, explicit upgrades, native event setup and macOS login/crash supervision preserve the existing store and registrations. Use [`seeker service status`](docs/installation.md#reading-service-status) to check Desktop, standalone CLI and Telegram independently of process health.

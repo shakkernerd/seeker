@@ -123,9 +123,9 @@ async function main(args = process.argv.slice(2)): Promise<void> {
       await telegram?.startReceiver();
       if (closing) return;
       runtime = startRuntime({ core, accessKey, port, mode: fixture ? "fixture" : "local", channels: telegram ? [telegram.channel] : [], hosts: fixture ? [new FixtureHost(core)] : [...(native ? [native.host] : []), ...(cli ? [cli.host] : [])] });
-      if (telegram) {
-        try { operator = await listenOperator(dataDir, telegram); }
-        catch { console.error("Seeker: Telegram recovery unavailable. Check the private service socket, directory permissions and path length."); }
+      if (!fixture) {
+        try { operator = await listenOperator(dataDir, { desktop: native?.host, cli: cli?.host, telegram }); }
+        catch { console.error("Seeker: Live status and Telegram recovery unavailable. Check the private service socket, directory permissions and path length."); }
         if (closing) return;
       }
       console.log(`Seeker ${version}${fixture ? " · controlled demo fixture" : ""}\nOpen http://127.0.0.1:${runtime.server.port}\nAccess key: ${join(dataDir, "access.key")}\nStore: ${join(dataDir, "exchanges.sqlite")}\nPress Ctrl+C to stop. Pending exchanges will be retained.`);
