@@ -1,7 +1,7 @@
 import { dlopen, ptr } from "bun:ffi";
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
-import type { DesktopProcess } from "./desktop-owner.ts";
+import { desktopRole, type DesktopProcess, type DesktopRole } from "./desktop-owner.ts";
 import { ConnectorError } from "./protocol.ts";
 
 const maximumRecordBytes = 2_097_152;
@@ -9,7 +9,9 @@ const wanted = ["HOME=", "CODEX_HOME="] as const;
 const userDataArgument = "--user-data-dir=";
 const invalid = () => new ConnectorError("desktop_selectors_unavailable", "The native host's original profile selectors could not be verified.", 503);
 
-function selectorFromProcessRecord(bytes: Uint8Array, expectedExecutable: string, selector: "codeHome" | "userData" | "toolsPipe"): string | undefined {
+type Selector = "codeHome" | "userData" | "toolsPipe" | "role";
+
+function selectorFromProcessRecord(bytes: Uint8Array, expectedExecutable: string, selector: Selector): string | undefined {
   try {
     if (bytes.length < 8 || bytes.length > maximumRecordBytes) throw invalid();
     const argc = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getInt32(0, true);
@@ -25,6 +27,12 @@ function selectorFromProcessRecord(bytes: Uint8Array, expectedExecutable: string
     if (decoder.decode(bytes.subarray(...next())) !== expectedExecutable) throw invalid();
     while (offset < bytes.length && bytes[offset] === 0) offset += 1;
     const startsWith = (start: number, end: number, prefix: string) => end - start >= prefix.length && [...prefix].every((value, index) => bytes[start + index] === value.charCodeAt(0));
+    if (selector === "role") {
+      next(); // argv[0] cannot establish a role.
+      return desktopRole((function* () {
+        for (let index = 1; index < argc; index++) yield decoder.decode(bytes.subarray(...next()));
+      })());
+    }
     let userData: string | undefined;
     for (let index = 0; index < argc; index += 1) {
       const [start, end] = next();
@@ -74,7 +82,7 @@ export function userDataFromProcessRecord(bytes: Uint8Array, expectedExecutable:
 }
 
 /** Service-only macOS inspection; the Node MCP connector never loads this module. */
-function readDesktopSelector(nativeProcess: DesktopProcess, selector: "codeHome" | "userData" | "toolsPipe"): string | undefined {
+function readDesktopSelector(nativeProcess: DesktopProcess, selector: Selector): string | undefined {
   if (process.platform !== "darwin" || !["arm64", "x64"].includes(process.arch) || !Number.isSafeInteger(nativeProcess.pid) || nativeProcess.pid <= 1 || nativeProcess.pid > 0x7fffffff) throw invalid();
   const library = dlopen("/usr/lib/libSystem.B.dylib", { sysctl: { args: ["ptr", "u32", "ptr", "ptr", "ptr", "u64"], returns: "i32" } });
   // CTL_KERN / KERN_PROCARGS2: the OS exec record for this verified native PID.
@@ -85,7 +93,7 @@ function readDesktopSelector(nativeProcess: DesktopProcess, selector: "codeHome"
     bytes = new Uint8Array(Number(length[0]!));
     if (library.symbols.sysctl(ptr(mib), 3, ptr(bytes), ptr(length), null, 0) !== 0 || length[0]! > BigInt(bytes.length)) throw invalid();
     const value = selectorFromProcessRecord(bytes.subarray(0, Number(length[0]!)), nativeProcess.executable, selector);
-    if (value === undefined) return;
+    if (selector === "role" || value === undefined) return value;
     if (selector === "toolsPipe") {
       if (!statSync(value).isSocket()) throw invalid();
       return value;
@@ -105,3 +113,11 @@ export function toolsPipeFromProcessRecord(bytes: Uint8Array, expectedExecutable
   return selectorFromProcessRecord(bytes, expectedExecutable, "toolsPipe")!;
 }
 export function readDesktopToolsPipe(server: DesktopProcess): string { return readDesktopSelector(server, "toolsPipe")!; }
+
+export function roleFromProcessRecord(bytes: Uint8Array, expectedExecutable: string): DesktopRole {
+  return selectorFromProcessRecord(bytes, expectedExecutable, "role") as DesktopRole;
+}
+
+export function readDesktopRole(entry: DesktopProcess): DesktopRole {
+  return readDesktopSelector(entry, "role") as DesktopRole;
+}

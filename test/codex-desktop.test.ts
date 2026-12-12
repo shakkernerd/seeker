@@ -129,3 +129,21 @@ test("a dangling registration link and a newly appeared file are preserved", asy
   await expect(f.lifecycle.admitted(f.owner)).rejects.toThrow();
   expect(readFileSync(f.statePath, "utf8")).toBe("unrelated private state");
 });
+
+test("an intermediate PID is no authority without a matching live inspection, including after service restart", async () => {
+  const f = fixture();
+  const indirect = { ...f.owner, server: { ...f.owner.server, parentPid: 200 } };
+  await expect(f.lifecycle.connected(indirect)).rejects.toThrow("could not be verified");
+  await expect(f.lifecycle.admitted(indirect)).rejects.toThrow("Qualify");
+  expect(existsSync(f.statePath)).toBe(false);
+  f.instances([observed(indirect)]);
+  await f.lifecycle.connected(indirect);
+  await f.lifecycle.admitted(indirect);
+  const restarted = new CodexDesktopLifecycle(f.statePath, f.operations);
+  expect((await restarted.prepare(new AbortController().signal, () => true)).owner).toEqual(indirect);
+  for (const change of [{ parentPid: 999 }, { startedAt: "Sat Sep 19 10:00:04 2026" }]) {
+    f.instances([observed({ ...indirect, server: { ...indirect.server, ...change } })]);
+    await expect(restarted.connected(indirect)).rejects.toThrow("could not be verified");
+  }
+  expect(f.opened).toHaveLength(0);
+});

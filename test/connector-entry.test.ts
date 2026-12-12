@@ -24,6 +24,7 @@ async function fixture(mode: string) {
           console.log(JSON.stringify({ probeHeld: true }));
           await Promise.race([gate, new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))]);
         }
+        if (mode === "wrong-desktop") throw new ConnectorError("desktop_owner_unqualified", "Cannot verify the bundled Desktop app-server launch.", 503);
         if (mode === "wrong-host") throw new ConnectorError("native_host_required", "The connector was not launched directly by this Desktop app-server.", 503);
         if (probes === 1 || (mode === "later" && probes === 2)) throw new ConnectorError("desktop_probe_failed", "Desktop ownership metadata could not be read safely.", 503);
         return {};
@@ -89,7 +90,7 @@ async function fixture(mode: string) {
     await child.exited; await consume;
     const diagnostics = await errors;
     if (mode === "closing") expect(diagnostics).toBe("");
-    else expect(diagnostics).toMatch(/Seeker native connector initialization failed: (desktop_probe_failed|native_cli_required)\./);
+    else expect(diagnostics).toMatch(/Seeker native connector initialization failed: (desktop_probe_failed|native_cli_required|desktop_owner_unqualified)\./);
     expect(diagnostics).not.toContain("file://");
     return messages.find((message) => message.settled);
   } };
@@ -148,6 +149,17 @@ test("an uncertain invocation is never retried by initialization recovery", asyn
     expect(JSON.parse(failed.result.content[0].text)).toMatchObject({ error: "service_unavailable" });
   } finally {
     expect(await f.close()).toMatchObject({ probes: 2, created: 1, invoked: 1, closed: 1 });
+  }
+});
+
+test("a rejected bundled owner keeps the Desktop diagnostic without falling through to CLI", async () => {
+  const f = await fixture("wrong-desktop");
+  try {
+    f.call(1);
+    const failed = await f.until((message) => message.id === 1);
+    expect(JSON.parse(failed.result.content[0].text)).toMatchObject({ error: "desktop_owner_unqualified" });
+  } finally {
+    expect(await f.close()).toMatchObject({ created: 0, invoked: 0, closed: 0 });
   }
 });
 

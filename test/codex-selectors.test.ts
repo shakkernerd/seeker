@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { codeHomeFromProcessRecord, toolsPipeFromProcessRecord, userDataFromProcessRecord } from "../src/hosts/codex/desktop-selectors.ts";
+import { roleFromProcessRecord, codeHomeFromProcessRecord, toolsPipeFromProcessRecord, userDataFromProcessRecord } from "../src/hosts/codex/desktop-selectors.ts";
 
 const executable = "/Applications/Registered.app/Contents/Resources/codex";
 function execRecord(environment: string[], arguments_ = [executable, "app-server", "CODEX_HOME=/argument-decoy"]): Uint8Array {
@@ -59,5 +59,23 @@ test("the current native tool socket comes only from its exact environment selec
     const malformed = execRecord([...environment, "PRIVATE_VALUE=private-marker"]);
     expect(() => toolsPipeFromProcessRecord(malformed, executable)).toThrow("could not be verified");
     expect(malformed.every((byte) => byte === 0)).toBe(true);
+  }
+});
+
+test("role uses the actual launch prefix, never text in an override, later argument or environment", () => {
+  for (const [args, expected] of [
+    [["app-server"], "app-server"],
+    [["-c", "key=exec-server", "--config", "x=a b", "app-server"], "app-server"],
+    [["-c", "key=a app-server", "exec-server", "app-server"], "exec-server"],
+    [["--type=utility", "--utility-sub-type=node.mojom.NodeService"], "utility"],
+    [["--type=utility", "--utility-sub-type=other"], undefined],
+    [["exec", "app-server"], undefined],
+    [["-c", "key=x app-server"], undefined],
+    [["app-server --listen"], undefined],
+    [[], undefined],
+  ] as const) {
+    const bytes = execRecord(["ROLE=app-server"], [executable, ...args]);
+    expect(roleFromProcessRecord(bytes, executable)).toBe(expected);
+    expect(bytes.every((byte) => byte === 0)).toBe(true);
   }
 });

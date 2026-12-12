@@ -156,9 +156,13 @@ different daemon or an ACP adapter that starts another server does not establish
 that return path. Requalify native behavior after host updates; the host
 integration interfaces are version-sensitive. The qualified layouts include the
 legacy bundled `Contents/Resources/codex` and the current nested
-`codex-cli/CodexCLI.app/Contents/MacOS/codex`. Both require the actual server to be
-a direct child of the registered app; arbitrary executables and indirect owners
-are rejected.
+`codex-cli/CodexCLI.app/Contents/MacOS/codex`. Seeker verifies the `app-server` subcommand
+and accepts a direct child of the registered app or a server launched by that
+app's bundled `Codex (Aperitif)` Node utility. A sibling `exec-server` can use
+the same executable. Seeker excludes it from task ownership and rejects other
+intermediaries or multiple matching app-servers. The connector must run directly
+under the selected app-server. The service checks the live process chain and
+profile again on connection and recovery.
 
 [CLI managers](codex-cli.md) use their own explicitly registered native Unix
 app-server. Both hosts share the same project MCP entry and tool definitions;
@@ -186,6 +190,7 @@ service on loopback and keep connector credentials out of prompts and logs.
 | Seeker tools are absent | Check that the project is trusted and reload its configured MCP server in Desktop. |
 | The task is denied | Verify the exact registered task ID. A lead should report to its manager. |
 | Native runtime is unavailable | Launch the connector through Desktop; do not replace its runtime with a PATH CLI or change host authentication. |
+| `desktop_owner_unqualified` or `desktop_owner_ambiguous` | Check that a single Desktop instance owns the task and that its app-server uses a supported launch layout. Keep the original profile and reload the matching Seeker connector. |
 | Replies are waiting | Start Seeker with the registered data directory and restore the native connector. |
 | Notifications stay pending after an upgrade | Reload the connector through Desktop's MCP settings so the current connector serves the service, then use `pending` from the original manager once. Keep the registered application and profile available. |
 | A different Desktop profile or incompatible interface is running | Restore the registered profile and a compatible native connector; saved replies remain available. |
