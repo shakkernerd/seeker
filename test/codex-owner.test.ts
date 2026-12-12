@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { desktopAppFromRuntime, desktopSqliteFromFiles, desktopUserDataFromArguments, parseDesktopOwner, parseDesktopProcesses, sameDesktopProcess, type DesktopOwner } from "../src/hosts/codex/desktop-owner.ts";
+import { desktopRole, desktopServer, desktopAppFromRuntime, desktopSqliteFromFiles, desktopUserDataFromArguments, parseDesktopOwner, parseDesktopProcesses, sameDesktopProcess, type DesktopOwner } from "../src/hosts/codex/desktop-owner.ts";
 
 const bundle = "/Applications/ChatGPT.app";
 const effectiveUid = 501;
@@ -53,12 +53,12 @@ describe("Desktop process ownership", () => {
     expect(() => parseDesktopOwner({ ...owner(), app: { ...owner().app, executable: `${bundle}/Contents/Resources/../MacOS/ChatGPT` } })).toThrow();
   });
 
-  test("private IPC rejects swapped bundles, indirect owners, and extra caller-selected fields", () => {
+  test("private IPC rejects swapped bundles, orphaned owners, and extra caller-selected fields", () => {
     const value = owner();
     expect(parseDesktopOwner(value)).toEqual(value);
     const cases = [
       { ...value, role: "manager" },
-      { ...value, server: { ...value.server, parentPid: 200 } },
+      { ...value, server: { ...value.server, parentPid: 1 } },
       { ...value, server: { ...value.server, executable: "/usr/local/bin/codex" } },
       { ...value, app: { ...value.app, executable: "/Applications/Other.app/Contents/MacOS/Other" } },
       { ...value, app: { ...value.app, startedAt: "unknown" } },
@@ -71,14 +71,47 @@ describe("Desktop process ownership", () => {
     expect(value.app.pid).toBe(100);
   });
 
-  test("accepts the current nested CLI bundle only under its exact direct Desktop owner", () => {
+  test("accepts the current nested CLI bundle with its real parent PID", () => {
     const value = owner();
     value.server.executable = `${bundle}/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`;
     expect(parseDesktopOwner(value)).toEqual(value);
     for (const executable of [value.server.executable.replace("CodexCLI.app", "Other.app"), `${bundle}/Contents/Resources/codex-cli/codex`, `${bundle}/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/../MacOS/codex`]) {
       expect(() => parseDesktopOwner({ ...value, server: { ...value.server, executable } })).toThrow();
     }
-    expect(() => parseDesktopOwner({ ...value, server: { ...value.server, parentPid: 999 } })).toThrow();
+    const indirect = { ...value, server: { ...value.server, parentPid: 999 } };
+    expect(parseDesktopOwner(indirect)).toEqual(indirect);
+  });
+
+  test("qualifies both direct executables by subcommand even with a matching exec-server sibling", async () => {
+    const { app, server } = owner();
+    for (const executable of [server.executable, `${bundle}/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`]) {
+      const direct = { ...server, executable }, exec = { ...direct, pid: 102 };
+      const snapshot = [app, exec, direct];
+      expect(await desktopServer(snapshot, app, bundle, (p) => desktopRole(p === direct
+        ? ["-c", "feature=true", "app-server", "--analytics-default-enabled"]
+        : ["-c", "feature=app-server", "exec-server", "app-server"]))).toEqual(direct);
+      expect(await desktopServer(snapshot, app, bundle, () => "exec-server")).toBeUndefined();
+      await expect(desktopServer(snapshot, app, bundle, () => "app-server")).rejects.toThrow("multiple native app-server");
+    }
+  });
+
+  test("only the exact app-owned Node utility may sit between Desktop and the app-server", async () => {
+    const { app, server } = owner();
+    const utility = { ...server, pid: 102, executable: `${bundle}/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.59/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)` };
+    const indirect = { ...server, parentPid: utility.pid };
+    const direct = { ...server, pid: 103 };
+    const snapshot = [app, indirect, direct, utility];
+    expect(await desktopServer(snapshot, app, bundle, (p) => p === direct ? "exec-server" : p === utility ? "utility" : "app-server")).toEqual(indirect);
+    await expect(desktopServer(snapshot, app, bundle, (p) => p === utility ? "utility" : "app-server")).rejects.toThrow("multiple native app-server");
+    await expect(desktopServer(snapshot, app, bundle, (p) => p === utility ? undefined : "app-server")).rejects.toThrow("Cannot verify");
+    for (const wrong of [
+      { ...utility, parentPid: 500 },
+      { ...utility, executable: utility.executable.replaceAll("Aperitif", "Aperitif Renderer") },
+      { ...utility, executable: utility.executable.replace(bundle, "/Applications/Other.app") },
+      { ...utility, executable: utility.executable.replace("159.0.8154.59", "..") },
+    ]) {
+      expect(await desktopServer([app, wrong, indirect], app, bundle, (p) => p === wrong ? "utility" : "app-server")).toBeUndefined();
+    }
   });
 });
 

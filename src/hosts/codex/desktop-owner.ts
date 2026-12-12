@@ -70,7 +70,9 @@ function parseProcess(value: unknown, fromOs = false): DesktopProcess {
 export function parseDesktopOwner(value: unknown): DesktopOwner {
   const item = object(value, ["profile", "app", "server"]);
   const profile = parseProfile(item.profile), app = parseProcess(item.app), server = parseProcess(item.server);
-  if (dirname(app.executable) !== join(profile.appPath, "Contents", "MacOS") || !serverPaths(profile.appPath).includes(server.executable) || server.parentPid !== app.pid || app.parentPid === server.pid || app.pid === server.pid) throw failure("invalid_desktop_owner", "Desktop process ancestry does not match its registered bundle.");
+  // The server records its real parent PID. Only a live OS inspection can
+  // establish that a non-app parent is the app's own bundled Node utility.
+  if (dirname(app.executable) !== join(profile.appPath, "Contents", "MacOS") || !serverPaths(profile.appPath).includes(server.executable) || server.parentPid <= 1 || server.parentPid === app.parentPid || app.parentPid === server.pid || app.pid === server.pid) throw failure("invalid_desktop_owner", "Desktop process ancestry does not match its registered bundle.");
   return { profile, app, server };
 }
 
@@ -181,11 +183,55 @@ function frameworkChildren(snapshot: DesktopProcess[], app: DesktopProcess, appP
   const prefix = `${appPath}/Contents/Frameworks/Codex Framework.framework/Versions/`;
   return snapshot.filter((entry) => entry.parentPid === app.pid && entry.executable.startsWith(prefix) && /^[^/]+\/Helpers\/[^/]+\.app\/Contents\/MacOS\/[^/]+$/.test(entry.executable.slice(prefix.length)));
 }
-function directServer(snapshot: DesktopProcess[], app: DesktopProcess, appPath: string): DesktopProcess | undefined {
-  const matches = snapshot.filter((entry) => entry.parentPid === app.pid && serverPaths(appPath).includes(entry.executable));
-  if (matches.length > 1) throw failure("desktop_owner_ambiguous", "The Desktop application has multiple native app-server owners.");
-  return matches[0];
+function isUtility(entry: DesktopProcess, appPath: string): boolean {
+  const prefix = `${appPath}/Contents/Frameworks/Codex Framework.framework/Versions/`;
+  return entry.executable.startsWith(prefix) && /^\d+(?:\.\d+)*\/Helpers\/Codex \(Aperitif\)\.app\/Contents\/MacOS\/Codex \(Aperitif\)$/.test(entry.executable.slice(prefix.length));
 }
+
+export type DesktopRole = "app-server" | "exec-server" | "utility" | undefined;
+
+/** Inspect the launch prefix only. Later arguments can contain arbitrary task text. */
+export function desktopRole(args: Iterable<string>): DesktopRole {
+  const argv = args[Symbol.iterator]();
+  let arg: string | undefined = argv.next().value;
+  if (arg === "--type=utility") return argv.next().value === "--utility-sub-type=node.mojom.NodeService" ? "utility" : undefined;
+  while (arg === "-c" || arg === "--config") {
+    const value: string | undefined = argv.next().value;
+    if (!value || !value.includes("=")) return;
+    arg = argv.next().value;
+  }
+  if (arg === "app-server" || arg === "exec-server") return arg;
+}
+
+// Node can only infer a launch prefix from ps. The service verifies the actual
+// argument boundaries independently before accepting any connector.
+async function roleHint(entry: DesktopProcess, signal?: AbortSignal): Promise<DesktopRole> {
+  const line = (await command("/bin/ps", ["-ww", "-p", String(entry.pid), "-o", "command="], signal)).trim();
+  if (!line.startsWith(`${entry.executable} `) || /[\x00-\x1f\x7f]/.test(line)) return;
+  return desktopRole(line.slice(entry.executable.length + 1).split(" "));
+}
+
+type ReadRole = (entry: DesktopProcess, signal?: AbortSignal) => DesktopRole | Promise<DesktopRole>;
+
+export async function desktopServer(snapshot: DesktopProcess[], app: DesktopProcess, appPath: string, readRole: ReadRole, signal?: AbortSignal) {
+  const paths = serverPaths(appPath);
+  const utilities = new Map(frameworkChildren(snapshot, app, appPath).filter((child) => isUtility(child, appPath)).map((child) => [child.pid, child]));
+  let match: DesktopProcess | undefined;
+  for (const server of snapshot) {
+    const utility = utilities.get(server.parentPid);
+    if ((!utility && server.parentPid !== app.pid) || !paths.includes(server.executable)) continue;
+    checkSignal(signal);
+    const role = await readRole(server, signal);
+    if (role === "exec-server") continue;
+    if (role !== "app-server" || (utility && await readRole(utility, signal) !== "utility")) {
+      throw failure("desktop_owner_unqualified", "Cannot verify the bundled Desktop app-server launch. Check the native Desktop version and connector.");
+    }
+    if (match) throw failure("desktop_owner_ambiguous", "The Desktop application has multiple native app-server owners.");
+    match = server;
+  }
+  return match;
+}
+
 function unchanged(before: DesktopProcess[], after: DesktopProcess[]): void {
   const current = new Map(after.map((entry) => [entry.pid, entry]));
   if (before.length !== after.length || before.some((entry) => !current.has(entry.pid) || !sameDesktopProcess(entry, current.get(entry.pid)!))) throw failure("desktop_owner_changed", "Desktop processes changed during ownership inspection. Retry after startup settles.");
@@ -233,8 +279,16 @@ export async function captureDesktopOwner(signal?: AbortSignal): Promise<Desktop
   catch { throw failure("native_host_required", "The connector's executing runtime cannot be identified."); }
   const appPath = desktopAppFromRuntime(runtime), metadata = await bundle(appPath, signal);
   const before = await processes(signal), server = before.find((entry) => entry.pid === process.ppid);
-  const app = server && before.find((entry) => entry.pid === server.parentPid);
-  if (!server || !app || !serverPaths(appPath).includes(server.executable) || app.executable !== metadata.executable || directServer(before, app, appPath)?.pid !== server.pid) throw failure("native_host_required", "The connector was not launched directly by this Desktop app-server.");
+  if (!server) throw failure("desktop_owner_changed", "The connector parent disappeared during inspection.");
+  // A standalone CLI may inherit the bundled Node runtime. Only that case
+  // permits CLI qualification after the Desktop bundle has been identified.
+  if (!server.executable.includes(".app/Contents/") && server.executable.endsWith("/codex")) throw failure("native_host_required", "The connector parent is a standalone Codex executable.");
+  const apps = before.filter((entry) => entry.executable === metadata.executable);
+  if (apps.length > 1) throw failure("desktop_owner_ambiguous", "More than one Desktop instance is running. Preserve the registered owner.");
+  const app = apps[0];
+  if (!app || !serverPaths(appPath).includes(server.executable) || (await desktopServer(before, app, appPath, roleHint, signal))?.pid !== server.pid) {
+    throw failure("desktop_owner_unqualified", "Launch the connector through the registered Desktop app-server. Its native role or ancestry could not be verified.");
+  }
   const children = frameworkChildren(before, app, appPath);
   const userDataPath = process.env.CODEX_ELECTRON_USER_DATA_PATH === undefined
     ? await userData(children, signal) : await directory(process.env.CODEX_ELECTRON_USER_DATA_PATH, signal);
@@ -244,15 +298,15 @@ export async function captureDesktopOwner(signal?: AbortSignal): Promise<Desktop
   const codexHome = await directory(process.env.CODEX_HOME ?? join(path(process.env.HOME), ".codex"), signal);
   const sqliteHome = await readSqliteHome(server, signal);
   const after = await processes(signal);
-  const afterApp = after.find((entry) => entry.pid === app.pid), afterServer = after.find((entry) => entry.pid === server.pid);
-  if (!afterApp || !afterServer) throw failure("desktop_owner_changed", "Desktop exited during ownership inspection.");
-  unchanged([app, server, ...children], [afterApp, afterServer, ...frameworkChildren(after, afterApp, appPath)]);
-  if (process.ppid !== server.pid || directServer(after, app, appPath)?.pid !== server.pid) throw failure("desktop_owner_changed", "The native connector's Desktop owner changed during inspection.");
+  unchanged(apps, after.filter((entry) => entry.executable === metadata.executable));
+  unchanged(children, frameworkChildren(after, app, appPath));
+  const current = await desktopServer(after, app, appPath, roleHint, signal);
+  if (process.ppid !== server.pid || !current || !sameDesktopProcess(server, current)) throw failure("desktop_owner_changed", "The native connector's Desktop owner changed during inspection.");
   return parseDesktopOwner({ profile: { appPath, appVersion: metadata.appVersion, appBuild: metadata.appBuild, userDataPath, codexHome, ...(sqliteHome ? { sqliteHome } : {}) }, app, server });
 }
 
-/** Selector discovery stays inside stable-process inspection; absent an accessor, that location is not asserted. */
-export async function inspectDesktop(profile: DesktopProfile, signal?: AbortSignal, codeHome?: (server: DesktopProcess) => string, userDataArgument?: (child: DesktopProcess) => string | undefined): Promise<Inspection[]> {
+/** The service verifies roles and selectors inside the same stable process inspection. */
+export async function inspectDesktop(profile: DesktopProfile, signal: AbortSignal, readRole: ReadRole, codeHome: (server: DesktopProcess) => string, userDataArgument: (child: DesktopProcess) => string | undefined): Promise<Inspection[]> {
   requireMac(); checkSignal(signal);
   const registered = parseProfile(profile), metadata = await bundle(registered.appPath, signal);
   await Promise.all([registered.userDataPath, registered.codexHome, ...(registered.sqliteHome ? [registered.sqliteHome] : [])].map(async (entry) => {
@@ -261,10 +315,10 @@ export async function inspectDesktop(profile: DesktopProfile, signal?: AbortSign
   const before = await processes(signal), apps = before.filter((entry) => entry.executable === metadata.executable);
   const result: Inspection[] = [];
   for (const app of apps) {
-    const server = directServer(before, app, registered.appPath);
-    const userDataPath = userDataArgument ? await userData(frameworkChildren(before, app, registered.appPath), signal, userDataArgument) : undefined;
+    const server = await desktopServer(before, app, registered.appPath, readRole, signal);
+    const userDataPath = await userData(frameworkChildren(before, app, registered.appPath), signal, userDataArgument);
     let codexHome: string | undefined;
-    if (server && codeHome) {
+    if (server) {
       checkSignal(signal);
       let selected: string;
       try { selected = codeHome(server); }
@@ -280,7 +334,7 @@ export async function inspectDesktop(profile: DesktopProfile, signal?: AbortSign
   const after = await processes(signal);
   unchanged(apps, after.filter((entry) => entry.executable === metadata.executable));
   for (const { app, server } of result) {
-    const nextServer = directServer(after, app, registered.appPath);
+    const nextServer = await desktopServer(after, app, registered.appPath, readRole, signal);
     unchanged(server ? [server] : [], nextServer ? [nextServer] : []);
     unchanged(frameworkChildren(before, app, registered.appPath), frameworkChildren(after, app, registered.appPath));
   }

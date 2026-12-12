@@ -4,12 +4,12 @@ import { linkSync, lstatSync, renameSync, unlinkSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { privateDirectory, readPrivateFile } from "./config.ts";
 import { inspectDesktop, parseDesktopOwner, sameDesktopProcess, type DesktopOwner, type DesktopProfile } from "./desktop-owner.ts";
-import { readDesktopCodeHome, readDesktopUserData, readDesktopToolsPipe } from "./desktop-selectors.ts";
+import { readDesktopRole, readDesktopCodeHome, readDesktopUserData, readDesktopToolsPipe } from "./desktop-selectors.ts";
 import type { CodexHostLifecycle } from "./host.ts";
 import { ConnectorError, onlyKeys, record } from "./protocol.ts";
 
 interface DesktopOperations {
-  inspect: typeof inspectDesktop;
+  inspect(profile: DesktopProfile, signal: AbortSignal): ReturnType<typeof inspectDesktop>;
   start(profile: DesktopProfile, signal: AbortSignal): Promise<void>;
   pipe(server: DesktopOwner["server"]): string;
 }
@@ -19,7 +19,7 @@ export class CodexDesktopLifecycle implements CodexHostLifecycle {
   readonly #qualified = new Map<string, DesktopOwner>();
   #registered?: DesktopOwner;
 
-  constructor(private readonly statePath: string, private readonly operations: DesktopOperations = { inspect: (profile, signal) => inspectDesktop(profile, signal, readDesktopCodeHome, readDesktopUserData), start: startDesktop, pipe: readDesktopToolsPipe }) {
+  constructor(private readonly statePath: string, private readonly operations: DesktopOperations = { inspect: (profile, signal) => inspectDesktop(profile, signal, readDesktopRole, readDesktopCodeHome, readDesktopUserData), start: startDesktop, pipe: readDesktopToolsPipe }) {
     privateDirectory(dirname(statePath));
     let present = false;
     try { lstatSync(statePath); present = true; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
