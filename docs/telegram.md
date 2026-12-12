@@ -37,6 +37,16 @@ Keep one receiver per bot. Do not give this bot token to another Seeker process,
 
 Press Ctrl+C to stop. Seeker cancels polling, releases its receiver lock, and retains accepted exchanges and responses. Start again with the same private data directory to recover them.
 
+## Recover a stopped receiver
+
+If Seeker reports a Telegram polling conflict (409), the local inbox and other adapters can stay up. Telegram stops polling, releases its receiver lock and rejects new sends. A saved pairing in `seeker telegram status` does not establish that polling is active.
+
+1. Identify and stop any other polling client for this dedicated bot. Check for a webhook with its owner. An empty webhook alone cannot rule out a second poller. If ownership is uncertain, leave the receiver stopped.
+2. Once you have resolved ownership, run `seeker telegram recover` as the service user. Pass the same `--data-dir` as the running service if customized. The command contacts only that service through its private `service.sock` Unix socket. If unavailable, check that the paired service is running this version, the directory is private and the socket path fits the system limit.
+3. Seeker reclaims the lock, checks the original bot and webhook, then polls once from the saved position. Sends resume after that poll commits. A continuing conflict or webhook leaves the receiver stopped. Resolve the cause before another attempt. Seeker never clears a webhook or automatically competes for ownership.
+
+The command leaves an already running receiver alone and reports an attempt already in progress. If interrupted, check service logs before trying again. Recovery preserves the existing pairing, rate limits and exchange history. It does not resubmit rejected or uncertain messages. Check the original manager conversation for any question that did not arrive.
+
 ## Discuss a request
 
 Every prompt identifies its manager, exchange, and revision, and presents the decision's scope and conditions. Telegram requests must fit completely within one 4,096-character message, including this context. Oversized requests are rejected visibly rather than shortened; the manager must provide a smaller complete question.
