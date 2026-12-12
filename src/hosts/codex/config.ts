@@ -52,8 +52,8 @@ export function privateDirectory(path: string): string {
   return directory;
 }
 
-export function privateSocket(path: string): void {
-  if (!isAbsolute(path) || Buffer.byteLength(path) > 103 || join(privateDirectory(dirname(path)), "codex.sock") !== path) throw new ConnectorError("unsafe_socket", "Use the native socket created in Seeker's private data directory.");
+export function privateSocket(path: string, name: "codex.sock" | "service.sock" = "codex.sock"): void {
+  if (!isAbsolute(path) || Buffer.byteLength(path) > 103 || join(privateDirectory(dirname(path)), name) !== path) throw new ConnectorError("unsafe_socket", "Use the native socket created in Seeker's private data directory.");
   const stat = lstatSync(path);
   if (!stat.isSocket() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) throw new ConnectorError("unsafe_socket", "The native socket must be private and owned by your user.");
 }

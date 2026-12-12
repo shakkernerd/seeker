@@ -9,6 +9,7 @@ import { SeekerError } from "./core/validation.ts";
 import { SqliteExchangeStore } from "./store/sqlite.ts";
 import { defaultDataDir, ensureDataDir, loadAccessKey, runtimeVersion, version } from "./local/config.ts";
 import { FixtureHost, seedFixture } from "./local/fixture.ts";
+import { listenOperator } from "./local/operator.ts";
 import { startRuntime } from "./local/runtime.ts";
 import { runTelegramCommand } from "./channels/telegram/cli.ts";
 import { loadTelegram } from "./channels/telegram/runtime.ts";
@@ -28,7 +29,7 @@ Usage: seeker <command> [options]
   demo                  Try the local channel with a labelled host fixture
   event                 Prepare a private wait capability or signal a background result
   access-key            Print the local browser/CLI access key deliberately
-  telegram              Pair or inspect the optional Telegram channel
+  telegram              Pair, inspect or recover the optional Telegram channel
   codex setup           Connect an existing Codex Desktop manager
   codex-cli setup       Connect an existing Codex CLI manager
 
@@ -92,6 +93,7 @@ async function main(args = process.argv.slice(2)): Promise<void> {
   const store = new SqliteExchangeStore(join(dataDir, "exchanges.sqlite"));
   const core = new SeekerCore(store, Date.now, { keyDirectory: join(dataDir, "keys") });
   let runtime: ReturnType<typeof startRuntime> | undefined;
+  let operator: Awaited<ReturnType<typeof listenOperator>> | undefined;
   let telegram: ReturnType<typeof loadTelegram>;
   let native: Awaited<ReturnType<typeof loadCodexHost>>;
   let cli: Awaited<ReturnType<typeof loadCodexCliHost>>;
@@ -102,7 +104,7 @@ async function main(args = process.argv.slice(2)): Promise<void> {
     const failures: unknown[] = [];
     try { await telegram?.stopReceiver(); } catch (error) { failures.push(error); }
     await initializing?.catch(() => {});
-    for (const result of await Promise.allSettled([native?.close(), cli?.close(), runtime?.stop()])) if (result.status === "rejected") failures.push(result.reason);
+    for (const result of await Promise.allSettled([operator?.close(), native?.close(), cli?.close(), runtime?.stop()])) if (result.status === "rejected") failures.push(result.reason);
     store.close();
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);
@@ -121,6 +123,11 @@ async function main(args = process.argv.slice(2)): Promise<void> {
       await telegram?.startReceiver();
       if (closing) return;
       runtime = startRuntime({ core, accessKey, port, mode: fixture ? "fixture" : "local", channels: telegram ? [telegram.channel] : [], hosts: fixture ? [new FixtureHost(core)] : [...(native ? [native.host] : []), ...(cli ? [cli.host] : [])] });
+      if (telegram) {
+        try { operator = await listenOperator(dataDir, telegram); }
+        catch { console.error("Seeker: Telegram recovery unavailable. Check the private service socket, directory permissions and path length."); }
+        if (closing) return;
+      }
       console.log(`Seeker ${version}${fixture ? " · controlled demo fixture" : ""}\nOpen http://127.0.0.1:${runtime.server.port}\nAccess key: ${join(dataDir, "access.key")}\nStore: ${join(dataDir, "exchanges.sqlite")}\nPress Ctrl+C to stop. Pending exchanges will be retained.`);
     })();
     await initializing;

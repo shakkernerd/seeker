@@ -13,6 +13,8 @@ type Runtime = {
   report: (message: string) => void;
 };
 
+export class TelegramOwnershipError extends Error {}
+
 export class TelegramChannel implements MessagingChannel {
   readonly id: string;
   readonly #api: TelegramApi;
@@ -71,10 +73,20 @@ export class TelegramChannel implements MessagingChannel {
     this.#running = true;
     let release: (() => Promise<void>) | undefined;
     try {
-      release = await this.#runtime.claim(this.#api.botId);
-      await verifyBot(this.#api, signal);
-      this.#receiverFailed = false;
-      ready?.();
+      try { release = await this.#runtime.claim(this.#api.botId); }
+      catch { throw new TelegramOwnershipError("Cannot claim the Telegram receiver. Check for another local owner or unresolved lock."); }
+      const recovering = this.#receiverFailed;
+      const startup = recovering ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : signal;
+      await verifyBot(this.#api, startup);
+      const activate = () => {
+        startup.throwIfAborted();
+        this.#receiverFailed = false;
+        ready?.();
+      };
+      // Identity and webhook checks cannot detect a conflicting poller. Keep sends
+      // closed until one explicit poll succeeds and its batch commits.
+      if (recovering) await this.pollOnce(ingress, signal, { startup, activate });
+      else activate();
       let failures = 0;
       while (!signal.aborted) {
         try {
@@ -90,16 +102,18 @@ export class TelegramChannel implements MessagingChannel {
         }
       }
     } catch (error) {
-      if (!signal.aborted) { this.#receiverFailed = true; throw error; }
+      if (!signal.aborted) throw error;
     } finally {
-      this.#running = false;
-      await release?.();
+      this.#receiverFailed = true;
+      try { await release?.(); }
+      finally { this.#running = false; }
     }
   }
 
-  async pollOnce(ingress: ChannelIngress, signal: AbortSignal): Promise<void> {
+  async pollOnce(ingress: ChannelIngress, signal: AbortSignal, recovery?: { startup: AbortSignal; activate: () => void }): Promise<void> {
     const previous = ingress.progress();
-    const batch = await pollUpdates(this.#api, previous?.cursor, ["message", "edited_message", "callback_query"], signal);
+    const batch = await pollUpdates(this.#api, previous?.cursor, ["message", "edited_message", "callback_query"], recovery?.startup ?? signal, recovery ? 1 : undefined);
+    recovery?.startup.throwIfAborted();
     const events: InboundReply[] = [];
     const feedback: Feedback[] = [];
     for (const update of batch.updates) {
@@ -115,6 +129,7 @@ export class TelegramChannel implements MessagingChannel {
       ...(batch.cursor === undefined ? {} : { cursor: batch.cursor }),
       lastReceivedAt: now, continuity,
     });
+    recovery?.activate();
     if (continuity === "possible-gap" && previous?.continuity !== "possible-gap") this.#runtime.report("Telegram receiver was offline beyond update retention; some input may be missing");
     // Callback acknowledgements and support replies never claim manager consumption or approval.
     for (const item of feedback) {
@@ -235,7 +250,7 @@ export async function verifyBot(api: TelegramApi, signal: AbortSignal): Promise<
   if (!isRecord(bot) || bot.is_bot !== true || telegramId(bot.id) !== api.botId || typeof bot.username !== "string" || !/^[A-Za-z0-9_]{5,32}$/.test(bot.username)) throw new Error("Telegram returned an invalid bot identity");
   const webhook = await api.call("getWebhookInfo", {}, signal);
   if (!isRecord(webhook) || typeof webhook.url !== "string") throw new Error("Telegram returned invalid webhook status");
-  if (webhook.url !== "") throw new Error("This Telegram bot has a webhook. Use a dedicated bot with no other receiver.");
+  if (webhook.url !== "") throw new TelegramOwnershipError("This Telegram bot has a webhook. Use a dedicated bot with no other receiver.");
   return { username: bot.username };
 }
 

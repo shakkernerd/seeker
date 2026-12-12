@@ -6,7 +6,7 @@ import type { ChannelIngress, ReceiveProgress } from "../src/contracts";
 import { TelegramApi } from "../src/channels/telegram/api";
 import { TelegramChannel } from "../src/channels/telegram/channel";
 import { loadTelegramConfig, readTelegramToken, saveTelegramConfig } from "../src/channels/telegram/config";
-import { loadTelegram } from "../src/channels/telegram/runtime";
+import { loadTelegram, telegramReceiver } from "../src/channels/telegram/runtime";
 import { SeekerCore } from "../src/core/seeker";
 import { SqliteExchangeStore } from "../src/store/sqlite";
 
@@ -116,4 +116,35 @@ test.skipIf(process.platform === "win32")("nonregular token files fail promptly 
     child.kill("SIGKILL");
     await child.exited;
   }
+});
+
+test("shutdown cancels a recovery poll and cannot restart the receiver", async () => {
+  const store = new SqliteExchangeStore(":memory:");
+  closes.push(() => store.close());
+  let claims = 0, releases = 0;
+  let conflict!: () => void, polling!: () => void;
+  const stopped = new Promise<void>((resolve) => { conflict = resolve; });
+  const recovering = new Promise<void>((resolve) => { polling = resolve; });
+  const api = new TelegramApi(TOKEN, async (url, init) => {
+    if (url.endsWith("/getMe")) return Response.json({ ok: true, result: { id: 123456789, is_bot: true, username: "test_bot" } });
+    if (url.endsWith("/getWebhookInfo")) return Response.json({ ok: true, result: { url: "" } });
+    if (claims === 1) return Response.json({ ok: false, error_code: 409, description: "Conflict" }, { status: 409 });
+    polling();
+    return new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }));
+  });
+  const channel = new TelegramChannel(api, owner, { claim: async () => { claims++; return async () => { releases++; }; } });
+  const receiver = telegramReceiver(new SeekerCore(store), channel, conflict);
+  closes.push(() => receiver.stopReceiver());
+  await receiver.startReceiver();
+  await stopped;
+  const recovery = receiver.recoverReceiver();
+  await recovering;
+  expect(receiver.receiverStatus()).toBe("recovering");
+  await expect(receiver.recoverReceiver()).rejects.toThrow("already in progress");
+  const stopping = receiver.stopReceiver();
+  await expect(recovery).rejects.toThrow("cancelled");
+  await stopping;
+  expect(receiver.receiverStatus()).toBe("stopped");
+  await expect(receiver.recoverReceiver()).rejects.toThrow("unavailable");
+  expect([claims, releases]).toEqual([2, 2]);
 });
