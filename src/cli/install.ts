@@ -15,6 +15,9 @@ const help = `Usage:
   seeker install migrate --from-data <old-store> --from-launcher <old-launcher> [--config <toml> ...] [--home <path>] [--dry-run]
   seeker service start|stop|restart|status|logs|enable|disable [--home <path>] [--dry-run]
 
+Service status shows Desktop, standalone CLI and Telegram independently of process
+health. It reads the running service without sending messages or starting hosts.
+
 Installation replaces only owned app/bin/runtime files. State, keys and logs are retained.
 Use the qualified local Bun runtime and built package; nothing is downloaded or built.
 Stop Seeker and settle old connectors/producers before upgrade or migration. Inspect with

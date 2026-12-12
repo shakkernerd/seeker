@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import type { Decision, ManagerBinding, ReceiptEnvelope } from "../src/contracts
 import { SeekerCore } from "../src/core/seeker.ts";
 import { SqliteExchangeStore } from "../src/store/sqlite.ts";
 import { CodexHostAdapter, type CodexHostLifecycle } from "../src/hosts/codex/host.ts";
+import { listenNativeBridge } from "../src/hosts/codex/native-bridge.ts";
 import { codexRoute, invocationFromMetadata } from "../src/hosts/codex/protocol.ts";
 import { eventDigest } from "../src/core/events.ts";
 import { localRecipient } from "../src/local/channel.ts";
@@ -22,7 +23,7 @@ function fixture(clock: () => number = Date.now, lifecycle?: CodexHostLifecycle)
   let restorations = 0;
   const bindings = ["manager-one", "manager-two"].map((managerId): ManagerBinding => ({ id: managerId, label: managerId, origin: { hostId: "codex-test", managerId, assignmentId: `assignment-${managerId}`, generation: 1 }, recipient: localRecipient }));
   bindings.forEach((binding) => core.bind(binding));
-  const host = new CodexHostAdapter("codex-test", credential, { binding: (id) => core.managerBinding("codex-test", id), manager: (origin) => core.manager(origin), events: (origin) => core.events({ hostId: "codex-test", taskId: origin.threadId, turnId: origin.turnId, callId: origin.callId }) }, lifecycle, { deliver: async () => ({ status: "retry", retryAfterMs: 1_000, code: "helper_preparing" }), restored: () => { restorations += 1; core.resumeHost("codex-test"); }, close: async () => {} });
+  const host = new CodexHostAdapter("codex-test", credential, { binding: (id) => core.managerBinding("codex-test", id), manager: (origin) => core.manager(origin), events: (origin) => core.events({ hostId: "codex-test", taskId: origin.threadId, turnId: origin.turnId, callId: origin.callId }) }, lifecycle, { deliver: async () => ({ status: "retry", retryAfterMs: 1_000, code: "helper_preparing" }), restored: () => { restorations += 1; core.resumeHost("codex-test"); }, close: async () => {} }, directory);
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => await host.handle(request) ?? new Response(null, { status: 404 }) });
   cleanups.push(async () => { await host.close(); await server.stop(true); store.close(); rmSync(directory, { recursive: true, force: true }); });
   const send = (path: string, body: unknown, token = credential, signal?: AbortSignal) => fetch(`http://127.0.0.1:${server.port}${codexRoute}/${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body), signal });
@@ -40,6 +41,38 @@ function envelope(f: ReturnType<typeof fixture>, index = 0): { binding: ManagerB
 }
 
 describe("native sending", () => {
+  test("status requires a fresh, current-owner sending bridge and never probes or prunes it", async () => {
+    let current = true, calls = 0;
+    const f = fixture(Date.now, { connected: async () => {}, ready: () => { if (!current) throw new Error("owner changed"); } });
+    const unexpected = async () => { calls++; throw new Error("unexpected native operation"); };
+    const bridge = await listenNativeBridge(f.directory, { send: unexpected, threadState: unexpected });
+    cleanups.push(() => bridge.close());
+    const connect = async (instanceId: string, protocol: number) => {
+      const result = await f.send("connect", { protocol: 1, instanceId, desktop: "qualified", helper: { ...bridge.endpoint, protocol } });
+      expect(result.status).toBe(200);
+      return (await result.json()).session as string;
+    };
+    await connect("old", 1);
+    expect(f.host.transportStatus()).toBe("disconnected");
+    const session = await connect("current", 2);
+    expect(f.host.transportStatus()).toBe("connected");
+    current = false;
+    expect(f.host.transportStatus()).toBe("disconnected");
+    current = true;
+    const future = Date.now() + 60_001;
+    const clock = spyOn(Date, "now").mockReturnValue(future);
+    try { expect(f.host.transportStatus()).toBe("disconnected"); }
+    finally { clock.mockRestore(); }
+    expect((await f.send("heartbeat", {}, session)).status).toBe(200);
+    expect(f.host.transportStatus()).toBe("connected");
+    expect((await f.send("disconnect", {}, session)).status).toBe(200);
+    expect(f.host.transportStatus()).toBe("disconnected");
+    await connect("replacement", 2);
+    await bridge.close();
+    expect(f.host.transportStatus()).toBe("disconnected");
+    expect(calls).toBe(0);
+  });
+
   test("only a connector that announces the sending bridge is used; an earlier connector reports outdated", async () => {
     const lifecycle: CodexHostLifecycle = { connected: async () => {}, admitted: async () => {}, ready: () => {} };
     const f = fixture(Date.now, lifecycle), dataDir = mkdtempSync(join(tmpdir(), "seeker-bridge-dir-"));

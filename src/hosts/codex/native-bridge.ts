@@ -102,13 +102,19 @@ export async function listenNativeBridge(dataDir: string, native: Pick<CodexNati
   })() };
 }
 
-/** The service's side: one latest-turn read of a task through the connector; nothing is sent to anyone. */
-export async function threadStateBridge(endpoint: BridgeEndpoint, dataDir: string, origin: NativeInvocation, threadId: string, signal: AbortSignal): Promise<ThreadState> {
+/** The same private socket must be present for observation, reads and sends. */
+export function checkedBridgeEndpoint(endpoint: BridgeEndpoint, dataDir: string): BridgeEndpoint {
   const parsed = parseBridgeEndpoint(endpoint);
   if (dirname(parsed.socketPath) !== privateDirectory(dataDir)) throw unavailable();
   let info: ReturnType<typeof lstatSync>;
   try { info = lstatSync(parsed.socketPath); } catch { throw unavailable(); }
   if (!info.isSocket() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) throw unavailable();
+  return parsed;
+}
+
+/** The service's side: one latest-turn read of a task through the connector; nothing is sent to anyone. */
+export async function threadStateBridge(endpoint: BridgeEndpoint, dataDir: string, origin: NativeInvocation, threadId: string, signal: AbortSignal): Promise<ThreadState> {
+  const parsed = checkedBridgeEndpoint(endpoint, dataDir);
   const socket = createConnection(parsed.socketPath);
   return new Promise((resolve, reject) => {
     let buffer = "", settled = false, unreadable: string | undefined;
@@ -150,11 +156,7 @@ export async function threadStateBridge(endpoint: BridgeEndpoint, dataDir: strin
  * connector may have completed the call.
  */
 export async function nativeSendBridge(endpoint: BridgeEndpoint, dataDir: string, origin: NativeInvocation, args: NativeSendArguments, signal: AbortSignal, current: () => boolean = () => true): Promise<NativeSendOutcome> {
-  const parsed = parseBridgeEndpoint(endpoint);
-  if (dirname(parsed.socketPath) !== privateDirectory(dataDir)) throw unavailable();
-  let info: ReturnType<typeof lstatSync>;
-  try { info = lstatSync(parsed.socketPath); } catch { throw unavailable(); }
-  if (!info.isSocket() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) throw unavailable();
+  const parsed = checkedBridgeEndpoint(endpoint, dataDir);
   const socket = createConnection(parsed.socketPath);
   return new Promise((resolve, reject) => {
     let buffer = "", settled = false, written = false, stale = false;

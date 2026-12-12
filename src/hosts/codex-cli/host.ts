@@ -47,6 +47,10 @@ export class CodexCliHost implements HostAdapter {
     this.#registration = readCliRegistration(statePath);
   }
 
+  transportStatus(): "connected" | "disconnected" {
+    return !this.#closed && !this.#stateFailed && this.#rpc?.connected ? "connected" : "disconnected";
+  }
+
   async handle(request: Request): Promise<Response> {
     try {
       if (new URL(request.url).pathname !== cliRoute) return new Response(null, { status: 404 });

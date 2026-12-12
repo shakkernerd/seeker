@@ -4,7 +4,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { DeliveryResult, HostAdapter, NativeEnvelope, NativeReturnTarget, ManagerBinding, ManagerOrigin, ManagerPort, ThreadReader, ThreadState } from "../../contracts.ts";
 import { ConnectorError, codexRoute, connectorProtocol, identifier, maxWireBytes, onlyKeys, parseInvocation, record, type NativeInvocation } from "./protocol.ts";
 import { randomUUID } from "node:crypto";
-import { bridgeProtocol, nativeSendBridge, parseBridgeEndpoint, threadStateBridge, type BridgeEndpoint } from "./native-bridge.ts";
+import { bridgeProtocol, checkedBridgeEndpoint, nativeSendBridge, parseBridgeEndpoint, threadStateBridge, type BridgeEndpoint } from "./native-bridge.ts";
 import type { NativeSendArguments, NativeSendOutcome } from "./native.ts";
 import { invokeManager } from "./tools.ts";
 
@@ -28,6 +28,10 @@ interface Connection {
   /** The connector's native bridge; the wire key stays `helper` for existing connectors. */
   helper?: BridgeEndpoint;
 }
+function expired(connection: Connection, now: number): boolean {
+  return now - connection.lastSeen > 60_000 && !connection.poll;
+}
+
 export interface DesktopHostInput {
   deliver(binding: NativeReturnTarget, envelope: NativeEnvelope, signal: AbortSignal): Promise<DeliveryResult>;
   restored?(): void;
@@ -156,15 +160,31 @@ export class CodexHostAdapter implements HostAdapter {
     return this.#bridge((endpoint) => nativeSendBridge(endpoint, dataDir, origin, args, signal, current), signal);
   }
 
+  #qualified(connection: Connection): boolean {
+    if (!connection.helper || !connection.desktop) return false;
+    try { this.lifecycle?.ready?.(connection.desktop); return true; } catch { return false; }
+  }
+
+  /** Observe the same eligible connectors without pruning, connecting or sending. */
+  transportStatus(): "connected" | "disconnected" {
+    if (this.#closed || !this.#dataDir) return "disconnected";
+    const now = Date.now();
+    for (const connection of this.#connections.values()) {
+      if (connection.helper?.protocol !== bridgeProtocol || expired(connection, now) || !this.#qualified(connection)) continue;
+      try {
+        checkedBridgeEndpoint(connection.helper, this.#dataDir);
+        return "connected";
+      } catch { /* A different connector may still serve this profile. */ }
+    }
+    return "disconnected";
+  }
+
   /** Runs one bridge operation on the most recently seen current connector; a connector from an earlier release is never used. */
   async #bridge<T>(operation: (endpoint: BridgeEndpoint, dataDir: string) => Promise<T>, signal: AbortSignal): Promise<T> {
     if (this.#closed || signal.aborted) throw new ConnectorError("host_closed", "The native connection ended.", 503);
     if (!this.#dataDir) throw new ConnectorError("desktop_connector_unavailable", "Restore the qualified Desktop MCP connector; saved results and replies remain pending.", 503);
     this.#prune();
-    const qualified = [...this.#connections.values()].filter((connection) => {
-      if (!connection.helper || !connection.desktop) return false;
-      try { this.lifecycle?.ready?.(connection.desktop); return true; } catch { return false; }
-    }).sort((first, second) => second.lastSeen - first.lastSeen);
+    const qualified = [...this.#connections.values()].filter((connection) => this.#qualified(connection)).sort((first, second) => second.lastSeen - first.lastSeen);
     const candidates = qualified.filter((connection) => connection.helper!.protocol === bridgeProtocol);
     // A profile can have multiple native MCP clients; each reaches the same Desktop tools.
     for (const connection of candidates) {
@@ -206,7 +226,8 @@ export class CodexHostAdapter implements HostAdapter {
     this.#connections.delete(connection.token);
   }
   #prune(): void {
-    for (const connection of this.#connections.values()) if (Date.now() - connection.lastSeen > 60_000 && !connection.poll) this.#drop(connection);
+    const now = Date.now();
+    for (const connection of this.#connections.values()) if (expired(connection, now)) this.#drop(connection);
   }
 }
 
