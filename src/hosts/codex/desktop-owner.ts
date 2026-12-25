@@ -195,9 +195,12 @@ export function desktopRole(args: Iterable<string>): DesktopRole {
   const argv = args[Symbol.iterator]();
   let arg: string | undefined = argv.next().value;
   if (arg === "--type=utility") return argv.next().value === "--utility-sub-type=node.mojom.NodeService" ? "utility" : undefined;
-  while (arg === "-c" || arg === "--config") {
+  while (arg === "-c" || arg === "--config" || arg === "--enable" || arg === "--disable") {
     const value: string | undefined = argv.next().value;
-    if (!value || !value.includes("=")) return;
+    if (!value) return;
+    if (arg === "--enable" || arg === "--disable") {
+      if (!/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/.test(value)) return;
+    } else if (!value.includes("=")) return;
     arg = argv.next().value;
   }
   if (arg === "app-server" || arg === "exec-server") return arg;

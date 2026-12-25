@@ -159,10 +159,13 @@ legacy bundled `Contents/Resources/codex` and the current nested
 `codex-cli/CodexCLI.app/Contents/MacOS/codex`. Seeker verifies the `app-server` subcommand
 and accepts a direct child of the registered app or a server launched by that
 app's bundled `Codex (Aperitif)` Node utility. A sibling `exec-server` can use
-the same executable. Seeker excludes it from task ownership and rejects other
-intermediaries or multiple matching app-servers. The connector must run directly
-under the selected app-server. The service checks the live process chain and
-profile again on connection and recovery.
+the same executable. Seeker recognizes configuration pairs (`-c` or `--config`)
+and feature switches (`--enable` or `--disable` followed by a feature name)
+in any order before the server subcommand. It excludes the execution server
+from task ownership and rejects other intermediaries or multiple matching
+app-servers. The connector must run directly under the selected app-server.
+The service checks the live process chain and profile again on connection
+and recovery.
 
 [CLI managers](codex-cli.md) use their own explicitly registered native Unix
 app-server. Both hosts share the same project MCP entry and tool definitions;

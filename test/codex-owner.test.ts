@@ -101,7 +101,13 @@ describe("Desktop process ownership", () => {
     const indirect = { ...server, parentPid: utility.pid };
     const direct = { ...server, pid: 103 };
     const snapshot = [app, indirect, direct, utility];
-    expect(await desktopServer(snapshot, app, bundle, (p) => p === direct ? "exec-server" : p === utility ? "utility" : "app-server")).toEqual(indirect);
+    const select = (sibling: string[]) => desktopServer(snapshot, app, bundle, (p) => {
+      if (p === direct) return desktopRole(sibling);
+      if (p === utility) return desktopRole(["--type=utility", "--utility-sub-type=node.mojom.NodeService"]);
+      return desktopRole(["app-server"]);
+    });
+    expect(await select(["-c", "a=true", "--enable", "respect_system_proxy", "-c", "b=false", "exec-server"])).toEqual(indirect);
+    await expect(select(["--unknown", "feature", "exec-server"])).rejects.toThrow("Cannot verify");
     await expect(desktopServer(snapshot, app, bundle, (p) => p === utility ? "utility" : "app-server")).rejects.toThrow("multiple native app-server");
     await expect(desktopServer(snapshot, app, bundle, (p) => p === utility ? undefined : "app-server")).rejects.toThrow("Cannot verify");
     for (const wrong of [
